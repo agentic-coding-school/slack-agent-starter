@@ -27,7 +27,12 @@ async function openRepo(env: Env, fetchImpl: typeof fetch): Promise<Repo> {
   const repo = parseRepo(env.MEMORY_REPO)
   if (!repo) throw new Error('MEMORY_REPO is not set to owner/name')
   const token = await mintInstallationToken(env, fetchImpl, { permissions: { ...MEMORY_PERMISSIONS }, repositories: [repo.name] })
-  return { api: `https://api.github.com/repos/${repo.owner}/${repo.name}`, headers: githubHeaders(token), fetch: fetchImpl }
+  return {
+    api: `https://api.github.com/repos/${repo.owner}/${repo.name}`,
+    headers: githubHeaders(token),
+    // If repo.fetch holds the global fetch, Workers rejects `repo` as `this` with "Illegal invocation".
+    fetch: (input, init) => fetchImpl(input, init),
+  }
 }
 
 async function gh<T>(repo: Repo, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {

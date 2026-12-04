@@ -180,3 +180,16 @@ test('an empty memory repo gets a sentence saying what to do', async () => {
   const { fetchImpl } = fakeGitHub({}, { empty: true })
   await assert.rejects(pullMemory(env, 'CHANNELA', fetchImpl), /no commits yet. Add a README/)
 })
+
+test('pull and push never pass the repo as `this` to fetch', async () => {
+  const { state, fetchImpl } = fakeGitHub({ 'CHANNELA/a.md': 'a\n' })
+  // A plain function lets the test inspect the `this` value that the caller supplies.
+  const workersFetch = function (this: unknown, input: string, init?: RequestInit) {
+    if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation')
+    return fetchImpl(input, init)
+  } as unknown as typeof fetch
+  assert.deepEqual((await pullMemory(env, 'CHANNELA', workersFetch)).map((f) => f.path), ['a.md'])
+  const who = { channel: 'CHANNELA', threadTs: '1.2', turnId: 't1' }
+  assert.ok(await pushMemory(env, who, { base: { 'a.md': gitSha('a\n') }, changes: [{ path: 'b.md', content: 'b\n' }] }, workersFetch))
+  assert.equal(state.head()['CHANNELA/b.md'], 'b\n')
+})
