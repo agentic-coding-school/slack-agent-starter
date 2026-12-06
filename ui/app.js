@@ -2,27 +2,11 @@
 // Everything from the API is put on the page as TEXT (textContent), never as HTML: transcripts and
 // prompts hold text anyone in Slack could write.
 
+import { el, fill, newestOnly } from './dom.js'
 import { LABELS, transcriptEntries } from './transcript.js'
 
 const main = document.getElementById('main')
 const page = document.body.dataset.page
-
-/** Builds an element. Strings become text nodes; attributes starting with `on` become listeners. */
-function el(tag, attrs = {}, ...children) {
-  const node = document.createElement(tag)
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v === undefined || v === null || v === false) continue
-    if (k.startsWith('on')) node.addEventListener(k.slice(2), v)
-    else if (k === 'value') node.value = v
-    else if (k === 'checked') node.checked = Boolean(v)
-    else node.setAttribute(k, v === true ? '' : String(v))
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined || child === false) continue
-    node.append(child instanceof Node ? child : document.createTextNode(String(child)))
-  }
-  return node
-}
 
 async function api(path, body) {
   const res = await fetch(`/ui/api${path}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {})
@@ -32,7 +16,7 @@ async function api(path, body) {
 }
 
 function show(...nodes) {
-  main.replaceChildren(...nodes)
+  fill(main, ...nodes)
 }
 
 function fail(err) {
@@ -113,9 +97,13 @@ async function follow() {
 
   let shownKey = null
   let picked = null
+  let pickWaits = false
   picker.addEventListener('change', () => {
     picked = picker.value || null
     shownKey = null
+    pickWaits = true
+    backupLoad.invalidate()
+    fill(backup, el('p', { class: 'muted' }, 'Loading the backup…'))
     tick()
   })
 
@@ -125,11 +113,14 @@ async function follow() {
       data = await api(`/follow?${new URLSearchParams({ channel, thread })}`)
     } catch (err) {
       status.textContent = `Could not refresh: ${err.message}`
+      // If the refresh fails after a pick, no backup load starts, and the picker's loading message stays.
+      if (pickWaits) fill(backup, el('p', { class: 'error' }, `Could not load the backup: ${err.message}. The next refresh tries again.`))
       return
     }
+    pickWaits = false
     const { transcripts, live: liveView } = data
     if (picker.options.length !== transcripts.length + 1 || picker.options[1]?.value !== transcripts[0]?.key) {
-      picker.replaceChildren(
+      fill(picker,
         el('option', { value: '' }, 'Newest'),
         transcripts.map((t) => el('option', { value: t.key }, `${when(t.created_at)} · turn ${t.turn_id.slice(0, 8)}`)),
       )
@@ -140,7 +131,7 @@ async function follow() {
       shownKey = key
       await showBackup(channel, thread, key, backup)
     } else if (!key) {
-      backup.replaceChildren(el('p', { class: 'muted' }, 'No backup yet: the first one lands when the first turn ends.'))
+      fill(backup, el('p', { class: 'muted' }, 'No backup yet: the first one lands when the first turn ends.'))
     }
     renderLive(liveView, transcripts, live)
     status.textContent = liveView.running ? `Running since ${when(liveView.running.startedAt)}${liveView.running.stopping ? ' (stopping)' : ''}. Refreshes every 5 seconds.` : 'Not running now.'
@@ -150,18 +141,25 @@ async function follow() {
   setInterval(() => document.visibilityState === 'visible' && tick(), 5000)
 }
 
+const backupLoad = newestOnly()
+
 async function showBackup(channel, thread, key, into) {
-  into.replaceChildren(el('p', { class: 'muted' }, 'Loading the backup…'))
-  try {
-    const res = await fetch(`/ui/api/transcript?${new URLSearchParams({ channel, thread, key })}`)
-    if (!res.ok) throw new Error(`${res.status}`)
-    // Stored gzipped; the browser unpacks it.
-    const text = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).text()
-    const entries = transcriptEntries(text)
-    into.replaceChildren(el('h2', {}, 'Finished turns'), entries.length ? entries.map(entryNode) : el('p', { class: 'muted' }, 'This backup holds no messages.'))
-  } catch (err) {
-    into.replaceChildren(el('p', { class: 'error' }, `Could not read the backup: ${err.message}`))
-  }
+  fill(into, el('p', { class: 'muted' }, 'Loading the backup…'))
+  await backupLoad(
+    async () => {
+      try {
+        const res = await fetch(`/ui/api/transcript?${new URLSearchParams({ channel, thread, key })}`)
+        if (!res.ok) throw new Error(`${res.status}`)
+        // Stored gzipped; the browser unpacks it.
+        const text = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).text()
+        const entries = transcriptEntries(text)
+        return [el('h2', {}, 'Finished turns'), entries.length ? entries.map(entryNode) : el('p', { class: 'muted' }, 'This backup holds no messages.')]
+      } catch (err) {
+        return [el('p', { class: 'error' }, `Could not read the backup: ${err.message}`)]
+      }
+    },
+    (nodes) => fill(into, nodes),
+  )
 }
 
 function renderLive(view, transcripts, into) {
@@ -169,12 +167,12 @@ function renderLive(view, transcripts, into) {
   // A finished turn's log is shown only until its backup is listed.
   const backedUp = log && transcripts.some((t) => t.turn_id === log.turnId)
   if (!log || (!view.running && backedUp)) {
-    into.replaceChildren(view.running ? el('div', { class: 'live' }, el('h2', {}, 'Running now'), el('p', { class: 'muted' }, 'Starting…')) : '')
+    fill(into, view.running ? el('div', { class: 'live' }, el('h2', {}, 'Running now'), el('p', { class: 'muted' }, 'Starting…')) : '')
     return
   }
   const running = view.running?.turnId === log.turnId
   const atBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 40
-  into.replaceChildren(
+  fill(into,
     el(
       'div',
       { class: 'live' },
@@ -229,7 +227,7 @@ function routineCard(r) {
     el(
       'div',
       { class: 'row' },
-      el('button', { onclick: () => card.replaceChildren(routineForm(r)) }, 'Edit'),
+      el('button', { onclick: () => fill(card, routineForm(r)) }, 'Edit'),
       el('button', { onclick: () => act(card, async () => (await api('/routines', { action: r.status === 'active' ? 'pause' : 'resume', id: r.id }), reload())) }, r.status === 'active' ? 'Pause' : 'Resume'),
       el('button', { onclick: () => confirm(`Delete routine ${r.id}?`) && act(card, async () => (await api('/routines', { action: 'delete', id: r.id }), reload())) }, 'Delete'),
       el('button', { onclick: () => act(card, async () => showRuns(r.id, runs)) }, 'Runs'),
@@ -241,7 +239,7 @@ function routineCard(r) {
 
 async function showRuns(id, into) {
   const { runs } = await api(`/routines/runs?${new URLSearchParams({ id })}`)
-  into.replaceChildren(
+  fill(into,
     runs.length
       ? el(
           'table',

@@ -12,6 +12,7 @@ import { checkUiChannel, checkUiRoutine, checkWrite, isThreadTs, isTranscriptKey
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { transcriptEntries } = await import(pathToFileURL(join(root, 'ui', 'transcript.js')).href)
+const { el, fill, newestOnly } = await import(pathToFileURL(join(root, 'ui', 'dom.js')).href)
 const TS = '1761800000.123456'
 
 test('rule 2: a change is a same-origin JSON POST, nothing else', () => {
@@ -81,9 +82,132 @@ test('pages: the Follow along link opens the follow page, and the page name neve
   assert.match(uiHeaders('text/html')['content-security-policy'], /frame-ancestors 'none'/)
 })
 
-test('the page script never writes HTML from data', () => {
+test('the page scripts never write HTML from data', () => {
+  for (const file of ['app.js', 'dom.js']) {
+    assert.doesNotMatch(readFileSync(join(root, 'ui', file), 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, file)
+  }
+})
+
+// Its replaceChildren copies Chrome (measured on the live page, 2026-12-06): a child that is not a
+// Node, an array included, becomes one text node. Appending a fragment moves its children, as in the DOM.
+class FakeNode {
+  tag: string
+  children: FakeNode[]
+  constructor(tag: string) {
+    this.tag = tag
+    this.children = []
+  }
+  append(...c: unknown[]) {
+    for (const x of c) {
+      if (x instanceof FakeNode && x.tag === '#fragment') {
+        for (const y of x.children) this.children.push(y)
+        x.children = []
+      }
+      else this.children.push(x instanceof FakeNode ? x : new FakeText(String(x)))
+    }
+  }
+  replaceChildren(...c: unknown[]) {
+    this.children = []
+    this.append(...c)
+  }
+  setAttribute() {}
+  addEventListener() {}
+}
+class FakeText extends FakeNode {
+  text: string
+  constructor(text: string) {
+    super('#text')
+    this.text = text
+  }
+}
+function withFakeDom(run: () => void) {
+  const g = globalThis as Record<string, unknown>
+  const had = { document: 'document' in g, Node: 'Node' in g }
+  const saved = { document: g.document, Node: g.Node }
+  g.Node = FakeNode
+  g.document = { createElement: (tag: string) => new FakeNode(tag), createTextNode: (text: string) => new FakeText(text), createDocumentFragment: () => new FakeNode('#fragment') }
+  try {
+    run()
+  } finally {
+    for (const k of ['document', 'Node'] as const) {
+      if (had[k]) g[k] = saved[k]
+      else delete g[k]
+    }
+  }
+}
+
+test('fill puts each element of an array on the page, not the array as text', () => {
+  withFakeDom(() => {
+    const box = el('div')
+    fill(box, el('h2', {}, 'Finished turns'), [el('div'), el('div')])
+    assert.deepEqual(box.children.map((c: FakeNode) => c.tag), ['h2', 'div', 'div'])
+    // The shape showBackup in ui/app.js passes: one array of [heading, entries].
+    fill(box, [el('h2'), [el('div'), el('div')]])
+    assert.deepEqual(box.children.map((c: FakeNode) => c.tag), ['h2', 'div', 'div'])
+  })
+})
+
+test('fill takes more children than a call can take as arguments', () => {
+  withFakeDom(() => {
+    const box = el('div')
+    fill(box, Array.from({ length: 500_000 }, () => el('div')))
+    assert.equal(box.children.length, 500_000)
+  })
+})
+
+test('newestOnly drops a result that finishes after a later run started', async () => {
+  const run = newestOnly()
+  const shown: string[] = []
+  let finishA = (_: string) => {}
+  const a = run(() => new Promise<string>((r) => (finishA = r)), (x: string) => shown.push(x))
+  const b = run(async () => 'B', (x: string) => shown.push(x))
+  await b
+  finishA('A')
+  await a
+  assert.deepEqual(shown, ['B'])
+})
+
+test('newestOnly drops a result that finishes after invalidate', async () => {
+  const run = newestOnly()
+  const shown: string[] = []
+  let finishA = (_: string) => {}
+  const a = run(() => new Promise<string>((r) => (finishA = r)), (x: string) => shown.push(x))
+  run.invalidate()
+  finishA('A')
+  await a
+  assert.deepEqual(shown, [])
+})
+
+test('a failed refresh replaces the loading note of a backup that is not shown yet', () => {
   const app = readFileSync(join(root, 'ui', 'app.js'), 'utf8')
-  assert.doesNotMatch(app, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/)
+  const handler = app.slice(app.indexOf("picker.addEventListener('change'"), app.indexOf('async function tick()'))
+  assert.match(handler, /pickWaits = true/)
+  const failure = app.slice(app.indexOf('Could not refresh:'), app.indexOf('const { transcripts, live: liveView } = data'))
+  // Only a pending pick: a thread with no backups keeps its "No backup yet" note.
+  assert.match(failure, /if \(pickWaits\) fill\(backup, el\('p', \{ class: 'error' \}, `Could not load the backup: /)
+  assert.match(failure, /\}\n    pickWaits = false\n\s*$/)
+})
+
+test('a new pick in the backup picker cancels the load in progress before it refreshes', () => {
+  const app = readFileSync(join(root, 'ui', 'app.js'), 'utf8')
+  const handler = app.slice(app.indexOf("picker.addEventListener('change'"), app.indexOf('async function tick()'))
+  assert.ok(handler.indexOf('backupLoad.invalidate()') > 0 && handler.indexOf('backupLoad.invalidate()') < handler.indexOf('tick()'))
+})
+
+test('every script a page script imports is served under /ui/ as that file', () => {
+  const routes = readFileSync(join(root, 'src', 'ui-routes.ts'), 'utf8')
+  const imports = ['app.js', 'dom.js', 'transcript.js'].flatMap((file) => [...readFileSync(join(root, 'ui', file), 'utf8').matchAll(/\b(?:from|import)\s*['"]\.\/([\w./-]+\.js)['"]/g)].map((m) => m[1]))
+  assert.deepEqual([...new Set(imports)].sort(), ['dom.js', 'transcript.js'])
+  for (const name of imports) {
+    const imported = routes.match(new RegExp(`^import (\\w+) from '\\.\\./ui/${name.replaceAll('.', '\\.')}'$`, 'm'))?.[1]
+    assert.ok(imported, `${name} is not imported by src/ui-routes.ts`)
+    assert.ok(routes.includes(`url.pathname === '/ui/${name}') return new Response(${imported},`), `${name} is not served as itself`)
+  }
+})
+
+test('the page script fills every element through fill, never replaceChildren', () => {
+  const app = readFileSync(join(root, 'ui', 'app.js'), 'utf8')
+  assert.doesNotMatch(app, /replaceChildren/)
 })
 
 test('every /ui path goes through the Access check before anything else', () => {

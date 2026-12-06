@@ -2,6 +2,7 @@ import APP_JS from '../ui/app.js'
 import SHELL from '../ui/page.html'
 import STYLE from '../ui/style.css'
 import TRANSCRIPT_JS from '../ui/transcript.js'
+import DOM_JS from '../ui/dom.js'
 import { accessIdentity } from './access.ts'
 import { deleteChannelSecret, listChannels, putChannelSecret, setChannelModel, setWatched } from './channel-store.ts'
 import { isChannelId } from './channels.ts'
@@ -60,6 +61,7 @@ export async function uiRoute(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET') return new Response('not found', { status: 404 })
   if (url.pathname === '/ui') return Response.redirect(new URL('/ui/', url).toString(), 302)
   if (url.pathname === '/ui/app.js') return new Response(APP_JS, { headers: uiHeaders('text/javascript; charset=utf-8') })
+  if (url.pathname === '/ui/dom.js') return new Response(DOM_JS, { headers: uiHeaders('text/javascript; charset=utf-8') })
   if (url.pathname === '/ui/transcript.js') return new Response(TRANSCRIPT_JS, { headers: uiHeaders('text/javascript; charset=utf-8') })
   if (url.pathname === '/ui/style.css') return new Response(STYLE, { headers: uiHeaders('text/css; charset=utf-8') })
   const page = pageFor(url.pathname)

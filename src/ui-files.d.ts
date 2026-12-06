@@ -12,6 +12,10 @@ declare module '*/ui/app.js' {
   const text: string
   export default text
 }
+declare module '*/ui/dom.js' {
+  const text: string
+  export default text
+}
 declare module '*/ui/transcript.js' {
   const text: string
   export default text
